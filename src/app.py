@@ -5,6 +5,7 @@ import numpy as np
 import joblib
 import os
 
+
 app = Flask(__name__)
 CORS(app)  
 
