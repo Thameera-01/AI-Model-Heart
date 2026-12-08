@@ -1,18 +1,35 @@
-async function runPrediction() {
-    const name = document.getElementById('name').value;
-    
-    const formData = {
-        gender: document.getElementById('gender').value,
-        age: document.getElementById('age').value,
-        tc: document.getElementById('tc').value,
-        hdl: document.getElementById('hdl').value,
-        smoke: document.getElementById('smoke').value,
-        bpm: document.getElementById('bpm').value,
-        diab: document.getElementById('diab').value
-    };
+let modelPromise;
+let scalersPromise;
 
-    if(name.length < 2 || !formData.age || !formData.tc || !formData.hdl) {
-        alert("Please fill in all fields correctly.");
+async function loadPredictionAssets() {
+    if (!modelPromise) {
+        modelPromise = tf.loadLayersModel(new URL('./model/model.json', document.baseURI).href);
+    }
+    if (!scalersPromise) {
+        scalersPromise = fetch(new URL('./scalers.json', document.baseURI).href).then(response => {
+            if (!response.ok) {
+                throw new Error(`Could not load scaler data (${response.status}).`);
+            }
+            return response.json();
+        });
+    }
+
+    const [model, scalers] = await Promise.all([modelPromise, scalersPromise]);
+    if (scalers.data.scale.length !== 7 || scalers.data.min.length !== 7 ||
+        scalers.target.scale.length !== 1 || scalers.target.min.length !== 1) {
+        throw new Error('The model scaler data has an unexpected shape.');
+    }
+    return { model, scalers };
+}
+
+async function runPrediction() {
+    const name = document.getElementById('name').value.trim();
+    const values = ['gender', 'age', 'tc', 'hdl', 'smoke', 'bpm', 'diab']
+        .map(id => Number(document.getElementById(id).value));
+
+    if (name.length < 2 || values.some(value => !Number.isFinite(value)) ||
+        values[1] < 1 || values[1] > 120 || values[2] <= 0 || values[3] <= 0) {
+        alert('Please fill in all fields with valid values.');
         return;
     }
 
@@ -20,32 +37,32 @@ async function runPrediction() {
     document.getElementById('loading').classList.remove('hidden');
 
     try {
-        // api calling
-        const response = await fetch('http://localhost:3000/predict', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(formData)
-        });
+        const { model, scalers } = await loadPredictionAssets();
+        const scaledValues = values.map((value, index) =>
+            value * scalers.data.scale[index] + scalers.data.min[index]);
+        const input = tf.tensor2d([scaledValues]);
+        const prediction = model.predict(input);
+        const output = Array.isArray(prediction) ? prediction[0] : prediction;
 
-        const result = await response.json();
-
-        if (result.error) {
-            
-            console.error("Server Error:", result.error);
-            alert("Error: " + result.error);
-            location.reload(); 
-        } else {
-       
-            showResult(name, result.score);
+        try {
+            const scaledScore = (await output.data())[0];
+            const score = (scaledScore - scalers.target.min[0]) / scalers.target.scale[0];
+            if (!Number.isFinite(score)) {
+                throw new Error('The model returned an invalid prediction.');
+            }
+            showResult(name, score);
+        } finally {
+            input.dispose();
+            output.dispose();
+            if (Array.isArray(prediction)) {
+                prediction.slice(1).forEach(tensor => tensor.dispose());
+            }
         }
-        
-
     } catch (error) {
-        console.error("Connection Error:", error);
-        alert("Connection Failed! Make sure Docker is running on Port 3000.");
-        
+        console.error('Prediction failed:', error);
         document.getElementById('loading').classList.add('hidden');
         document.getElementById('form-section').classList.remove('hidden');
+        alert(`Prediction failed: ${error.message}`);
     }
 }
 
@@ -62,7 +79,7 @@ function showResult(name, value) {
     }
 
     const scoreElement = document.getElementById('res-score');
-    scoreElement.innerText = value.toFixed(2); 
+    scoreElement.innerText = value.toFixed(2);
 
     if (value < 0.3) {
         scoreElement.style.color = "#10b981"; 
